@@ -52,6 +52,51 @@ check = [
 
 See [Configuration](../configuration.md) for every key.
 
+## Part of the list
+
+```sh
+madoqua check --skip pytest               # everything but the slow suite
+madoqua check --only "ruff check" --only "ty check"
+```
+
+| Flag | Meaning |
+|---|---|
+| `--skip <NAME>` | Leave out the check with this name. Repeatable. |
+| `--only <NAME>` | Run only the check with this name. Repeatable. |
+
+This is for a caller that runs `madoqua check` often — a gate on every commit
+of an automated run, say — and wants the fast checks each time and the whole
+list once at the end. Give the fast and the slow variant of a tool two names
+and each caller says which it wants:
+
+```toml
+extend_check = [
+  { name = "pytest", cmd = "pytest -q -n auto", pass_files = false, when = "full" },
+  { name = "pytest-fast", cmd = "pytest -q -m 'not database'", pass_files = false,
+    when = "full" },
+]
+```
+
+```sh
+madoqua check --skip pytest         # on every commit
+madoqua check --skip pytest-fast    # once, at the end
+```
+
+A name is a check's `name`, matched exactly, among the checks this run has: a
+check with `when = "commit"` is not one of them. With both flags, `--skip`
+takes away from what `--only` selected. The verdict names the checks that ran,
+so a partial run cannot be read as a full one.
+
+A name no check has is an error, exit `2`, and the error lists the names:
+
+```
+madoqua: --skip: no check is named `pytets`; this run has: ruff check, ty check, pytest, pytest-fast
+```
+
+That is on purpose, and it is where `--skip` differs from `MADOQUA_SKIP`, which
+ignores a name it does not know: a gate that mistyped the name would otherwise
+run the slow check it meant to leave out, or pass having run nothing.
+
 ## Output
 
 A clean run prints one line to **stdout**:
@@ -85,7 +130,7 @@ and named in the verdict as `name passed with output (advisory)`.
 |---|---|
 | `0` | Every blocking check passed, or no check matched a file |
 | `1` | A blocking check failed, timed out or could not be run, or the virtualenv guard refused |
-| `2` | madoqua could not run: not a repository, unreadable config, a command it cannot honour |
+| `2` | madoqua could not run: not a repository, unreadable config, a command it cannot honour, a `--skip` or `--only` name no check has |
 
 ## Large repositories
 

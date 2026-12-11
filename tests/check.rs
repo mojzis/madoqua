@@ -276,3 +276,114 @@ fn a_conflicted_file_is_checked_once() {
         "git lists a conflicted path once per stage; a tool should see it once"
     );
 }
+
+/// Three checks that all run in the full run, one of them slow enough that a
+/// gate would want to leave it out.
+fn three_checks() -> Repo {
+    let repo = wired();
+    repo.tool("fakefail", "echo 'slow suite ran' >&2; exit 1");
+    repo.write(
+        "pyproject.toml",
+        "[tool.madoqua]\nfix = []\ncheck = [\n\
+         { name = \"lint\", cmd = \"fakecheck\" },\n\
+         { name = \"types\", cmd = \"fakecheck\" },\n\
+         { name = \"pytest\", cmd = \"fakefail\", pass_files = false, when = \"full\" },\n]\n",
+    );
+    repo
+}
+
+#[test]
+fn skip_leaves_a_named_check_out_of_the_full_run() {
+    let repo = three_checks();
+
+    let assert = repo.madoqua().args(["check", "--skip", "pytest"]).assert().success();
+    let line = common::only_line(&assert.get_output().stdout);
+    assert!(line.ends_with(": lint, types passed"), "the skipped check is not named, got: {line}");
+    assert!(
+        common::stderr(&assert).is_empty(),
+        "and it never ran, got: {}",
+        common::stderr(&assert)
+    );
+}
+
+#[test]
+fn skip_is_repeatable() {
+    let repo = three_checks();
+
+    let assert =
+        repo.madoqua().args(["check", "--skip", "pytest", "--skip", "types"]).assert().success();
+    let line = common::only_line(&assert.get_output().stdout);
+    assert!(line.ends_with(": lint passed"), "got: {line}");
+}
+
+#[test]
+fn only_runs_just_the_named_checks() {
+    let repo = three_checks();
+
+    let assert =
+        repo.madoqua().args(["check", "--only", "types", "--only", "lint"]).assert().success();
+    let line = common::only_line(&assert.get_output().stdout);
+    assert!(line.ends_with(": lint, types passed"), "in the configured order, got: {line}");
+
+    let assert = repo.madoqua().args(["check", "--only", "pytest"]).assert().code(1);
+    assert_eq!(common::stderr(&assert), "== pytest failed ==\nslow suite ran\n");
+    assert!(assert.get_output().stdout.is_empty(), "a selected check still fails the run");
+}
+
+#[test]
+fn skip_narrows_what_only_selected() {
+    let repo = three_checks();
+
+    let assert = repo
+        .madoqua()
+        .args(["check", "--only", "lint", "--only", "pytest", "--skip", "pytest"])
+        .assert()
+        .success();
+    let line = common::only_line(&assert.get_output().stdout);
+    assert!(line.ends_with(": lint passed"), "got: {line}");
+}
+
+#[test]
+fn an_unknown_name_could_not_complete_and_lists_the_names_it_accepts() {
+    let repo = three_checks();
+
+    for flag in ["--skip", "--only"] {
+        let assert = repo.madoqua().args(["check", flag, "pytets"]).assert().code(2);
+        let stderr = common::stderr(&assert);
+        assert!(stderr.contains(flag), "the error names the flag, got: {stderr}");
+        assert!(stderr.contains("`pytets`"), "and the name it did not find, got: {stderr}");
+        assert!(
+            stderr.contains("lint, types, pytest"),
+            "and what it would have taken, got: {stderr}"
+        );
+        assert!(
+            assert.get_output().stdout.is_empty(),
+            "a typo must not read as a clean gate: nothing ran, so there is no verdict"
+        );
+    }
+}
+
+#[test]
+fn a_check_the_full_run_does_not_have_cannot_be_selected() {
+    let repo = wired();
+    repo.write(
+        "pyproject.toml",
+        "[tool.madoqua]\nfix = []\ncheck = [\"fakecheck\", \
+         { name = \"hook only\", cmd = \"fakecheck\", when = \"commit\" }]\n",
+    );
+
+    let assert = repo.madoqua().args(["check", "--only", "hook only"]).assert().code(2);
+    let stderr = common::stderr(&assert);
+    assert!(stderr.contains("`hook only`"), "got: {stderr}");
+    assert!(
+        stderr.ends_with("this run has: fakecheck\n"),
+        "only what this run runs, got: {stderr}"
+    );
+}
+
+#[test]
+fn a_bad_selection_is_reported_before_the_venv_guard() {
+    let repo = Repo::without_venv();
+    let assert = repo.madoqua().args(["check", "--skip", "nope"]).assert().code(2);
+    assert!(common::stderr(&assert).contains("`nope`"), "got: {}", common::stderr(&assert));
+}

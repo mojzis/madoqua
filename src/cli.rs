@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
-use crate::config::Config;
+use crate::config::{Config, Selection};
 use crate::guide::{self, Topic};
 use crate::{clock, git, hook, install, stats, timelog};
 
@@ -69,7 +69,19 @@ pub enum Command {
     /// handed no file list; `when` keeps a check to the hook or to this run;
     /// `blocking = false` shows a failure, or a pass's output, without failing
     /// the run.
-    Check,
+    ///
+    /// `--only` and `--skip` choose among those checks by exact name, for a
+    /// gate that wants the fast ones on every commit and the whole list once.
+    /// A name no check has is an error, and the error lists the names.
+    Check {
+        /// Run only the check with this name. Repeat it for several.
+        #[arg(long, value_name = "NAME")]
+        only: Vec<String>,
+
+        /// Leave out the check with this name. Repeat it for several.
+        #[arg(long, value_name = "NAME")]
+        skip: Vec<String>,
+    },
 
     /// Write the hooks/pre-commit shim and point git at it. Idempotent.
     Install,
@@ -116,7 +128,10 @@ impl Cli {
 
         match self.command.as_ref().unwrap_or(&Command::Run) {
             Command::Run => hook::run(&start, out),
-            Command::Check => hook::check(&start, out),
+            Command::Check { only, skip } => {
+                let selection = Selection { only: only.clone(), skip: skip.clone() };
+                hook::check(&start, &selection, out)
+            }
             Command::Install => Self::install(out, &start),
             Command::Stats { days, json, repo } => {
                 Self::stats(out, &start, *days, *json, repo.as_deref())

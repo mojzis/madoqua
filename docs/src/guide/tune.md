@@ -52,7 +52,8 @@ extend_check = [
 fixer that could not start blocks. Checks run in parallel; non-zero blocks.
 
 **Skipping.** `MADOQUA_SKIP="ty check"` drops checks by exact name for one
-run, and never touches the fix phase. `log` defaults to `hook-timings.jsonl` in
+run, and never touches the fix phase. `madoqua check --skip pytest` and
+`--only <name>` do it per call, and refuse a name no check has. `log` defaults to `hook-timings.jsonl` in
 the git directory; point it under `~` to pool every repo's runs, which
 `madoqua stats --repo=<name>` filters. Rows are sorted by p95 descending.
 
