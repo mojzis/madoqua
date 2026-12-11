@@ -2,6 +2,9 @@
 
 Status: accepted
 
+Amended by [0008](0008-a-caller-picks-checks-by-name.md): `madoqua check` takes
+`--skip` and `--only`, so one invocation may run part of the list.
+
 ## Decision
 
 `madoqua check` runs every check as if every file a commit could contain were

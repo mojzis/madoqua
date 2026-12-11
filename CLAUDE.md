@@ -113,6 +113,10 @@ invariant the code no longer upholds is a bug in one of the two.
   the step (`when`, `full_cmd`), never in a second list that would drift from
   the first. Those keys and `blocking` are check keys, and on a fixer they are
   an error rather than silently ignored.
+- **`check --skip` / `--only` refuse a name no check has.** Exit `2`, listing
+  the names the run has, before anything runs (ADR 0008). The caller is a
+  script: an ignored typo would run the slow check it meant to skip, or print
+  `check ok` over nothing. `MADOQUA_SKIP` stays lenient; do not "align" them.
 - **An advisory check never blocks, and never reads as silent.** A failing
   `blocking = false` check prints on stderr under `(advisory)` and is named as
   `failed (advisory)` in the one-line verdict. One that passed but printed

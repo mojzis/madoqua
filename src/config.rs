@@ -141,6 +141,16 @@ pub struct Config {
     pub log: Option<String>,
 }
 
+/// Which checks one `madoqua check` was asked for on its command line, by
+/// exact name. The default selects everything.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Selection {
+    /// Run only these. Empty means every check.
+    pub only: Vec<String>,
+    /// Leave these out, of whatever `only` kept.
+    pub skip: Vec<String>,
+}
+
 /// The built-in registry, identical to the bash hook this replaces.
 const DEFAULT_FIX: [(&str, &str); 2] =
     [("ruff fix", "ruff check --fix --quiet --"), ("ruff format", "ruff format --quiet --")];
@@ -227,6 +237,42 @@ impl Config {
             check: steps(&self.check),
             log: self.log.clone(),
         }
+    }
+
+    /// This configuration with its checks narrowed to `selection`: those
+    /// named in `only`, when it names any, minus those named in `skip`.
+    ///
+    /// Call it on what [`Config::for_mode`] returned, so a name is judged
+    /// against what the run would actually run. A name that matches nothing
+    /// is an error, not a no-op: a gate that mistyped `--skip` would
+    /// otherwise run the slow check it meant to leave out, and one that
+    /// mistyped `--only` would pass having run nothing.
+    ///
+    /// The fix phase is never touched, for the reason `MADOQUA_SKIP` leaves
+    /// it alone.
+    pub fn selecting(&self, selection: &Selection) -> Result<Self> {
+        for (flag, wanted) in [("--only", &selection.only), ("--skip", &selection.skip)] {
+            if let Some(unknown) = wanted.iter().find(|name| !self.has_check(name)) {
+                let names: Vec<&str> = self.check.iter().map(|step| step.name.as_str()).collect();
+                if names.is_empty() {
+                    bail!("{flag}: no check is named `{unknown}`; this run has no checks");
+                }
+                bail!("{flag}: no check is named `{unknown}`; this run has: {}", names.join(", "));
+            }
+        }
+        let kept = |step: &&Step| {
+            (selection.only.is_empty() || selection.only.contains(&step.name))
+                && !selection.skip.contains(&step.name)
+        };
+        Ok(Self {
+            fix: self.fix.clone(),
+            check: self.check.iter().filter(kept).cloned().collect(),
+            log: self.log.clone(),
+        })
+    }
+
+    fn has_check(&self, name: &str) -> bool {
+        self.check.iter().any(|step| step.name == name)
     }
 
     /// Merge one layer on top of this configuration.
@@ -844,6 +890,65 @@ mod tests {
             "matching is exact, not a prefix — `ty` is not `ty check`"
         );
         assert_eq!(names(&filter_checks(&checks, "")), ["ruff check", "ty check"]);
+    }
+
+    fn owned(names: &[&str]) -> Vec<String> {
+        names.iter().map(|&name| name.to_owned()).collect()
+    }
+
+    #[test]
+    fn selecting_nothing_keeps_every_check() {
+        let config = Config::default();
+        assert_eq!(config.selecting(&Selection::default()).unwrap(), config);
+    }
+
+    #[test]
+    fn selection_keeps_only_then_drops_skip_in_the_configured_order() {
+        let config = config_from(r#"check = ["a", "b", "c"]"#).unwrap();
+
+        let skipped = config.selecting(&Selection { only: vec![], skip: owned(&["b"]) }).unwrap();
+        assert_eq!(names(&skipped.check), ["a", "c"]);
+
+        let only = config.selecting(&Selection { only: owned(&["c", "a"]), skip: vec![] }).unwrap();
+        assert_eq!(names(&only.check), ["a", "c"], "the config's order, not the command line's");
+
+        let both =
+            config.selecting(&Selection { only: owned(&["a", "b"]), skip: owned(&["a"]) }).unwrap();
+        assert_eq!(names(&both.check), ["b"], "`skip` is applied to what `only` kept");
+    }
+
+    #[test]
+    fn selection_never_touches_the_fix_phase() {
+        let config = Config::default();
+        let selected =
+            config.selecting(&Selection { only: owned(&["ty check"]), skip: vec![] }).unwrap();
+        assert_eq!(names(&selected.fix), ["ruff fix", "ruff format"]);
+    }
+
+    #[test]
+    fn selecting_an_unknown_name_names_the_flag_and_the_checks_there_are() {
+        let config = Config::default();
+        for (selection, flag) in [
+            (Selection { only: owned(&["ty"]), skip: vec![] }, "--only"),
+            (Selection { only: vec![], skip: owned(&["ty"]) }, "--skip"),
+        ] {
+            let err = format!("{:#}", config.selecting(&selection).unwrap_err());
+            assert_eq!(
+                err,
+                format!("{flag}: no check is named `ty`; this run has: ruff check, ty check"),
+                "matching is exact, as it is for MADOQUA_SKIP"
+            );
+        }
+    }
+
+    #[test]
+    fn selecting_from_a_run_with_no_checks_says_so() {
+        let config = config_from("check = []").unwrap();
+        let err = format!(
+            "{:#}",
+            config.selecting(&Selection { only: owned(&["x"]), skip: vec![] }).unwrap_err()
+        );
+        assert_eq!(err, "--only: no check is named `x`; this run has no checks");
     }
 
     #[test]

@@ -10,7 +10,7 @@ How the crate is put together. For *why*, and what each choice cost, see
 | `main.rs` | Parse arguments, set up tracing, map `Outcome` to an exit code. Nothing else. | |
 | `cli.rs` | The `clap` definitions and the body of every command. | |
 | `hook.rs` | The two pipelines — the hook, and the whole-repo `check` — which steps have anything to run on, what gets re-staged, and the wording of the verdict. | |
-| `config.rs` | What to run: `[tool.madoqua]`, the `hooks.local.toml` overlay in the git directory, `MADOQUA_SKIP`, the merge rules, command splitting, which files each step runs on (`Step::select`), and what each run runs (`Config::for_mode`: `when`, `full_cmd`, no fixers in the full run). | reads two files and one variable |
+| `config.rs` | What to run: `[tool.madoqua]`, the `hooks.local.toml` overlay in the git directory, `MADOQUA_SKIP`, the merge rules, command splitting, which files each step runs on (`Step::select`), and what each run runs (`Config::for_mode`: `when`, `full_cmd`, no fixers in the full run), and which of those checks one `madoqua check` was asked for (`Config::selecting`: `--only`, `--skip`). | reads two files and one variable |
 | `pattern.rs` | The `.gitignore`-style globs a step's `on` is written in. Pure. | |
 | `stats.rs` | Percentiles and the table. Pure. | |
 | `report.rs` | The JSON wire formats — the log record and `stats --json`. Field names here are public contract. | |

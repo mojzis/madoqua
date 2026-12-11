@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 
 use crate::cli::Outcome;
-use crate::config::{Config, Mode, Phase, Step};
+use crate::config::{Config, Mode, Phase, Selection, Step};
 use crate::report::{RunRecord, StepRecord};
 use crate::runner::{Job, StepResult};
 use crate::venv::Venv;
@@ -30,14 +30,15 @@ struct Prepared {
     venv: Venv,
 }
 
-/// Find the repository, resolve the configuration for `mode`, and guard the
-/// venv. `None` means the guard refused and has already said why on stderr.
-fn prepare(start: &Path, mode: Mode) -> Result<Option<Prepared>> {
+/// Find the repository, resolve the configuration for `mode` narrowed to
+/// `selection`, and guard the venv. `None` means the guard refused and has
+/// already said why on stderr.
+fn prepare(start: &Path, mode: Mode, selection: &Selection) -> Result<Option<Prepared>> {
     let root = git::repo_root(start)?;
     // Where git keeps this repository's metadata, which is not `<root>/.git`
     // when the run is happening in a linked worktree.
     let git_dir = git::common_dir(&root)?;
-    let config = Config::resolve(&root, &git_dir)?.for_mode(mode);
+    let config = Config::resolve(&root, &git_dir)?.for_mode(mode).selecting(selection)?;
 
     // The guard comes before the file list, as it does in the bash version: a
     // repo whose venv is missing is misconfigured whether or not this
@@ -57,7 +58,9 @@ fn prepare(start: &Path, mode: Mode) -> Result<Option<Prepared>> {
 /// warnings — goes to stderr, so `madoqua run` stays pipeable.
 pub fn run(start: &Path, out: &mut impl Write) -> Result<Outcome> {
     let started = Instant::now();
-    let Some(Prepared { root, git_dir, config, venv }) = prepare(start, Mode::Commit)? else {
+    let Some(Prepared { root, git_dir, config, venv }) =
+        prepare(start, Mode::Commit, &Selection::default())?
+    else {
         return Ok(Outcome::FindingsReported);
     };
 
@@ -92,12 +95,15 @@ pub fn run(start: &Path, out: &mut impl Write) -> Result<Outcome> {
 /// ones git does not ignore, minus those deleted from the working tree — so a
 /// new file is checked before anyone remembers to `git add` it.
 ///
+/// `selection` narrows the checks to the ones the command line asked for;
+/// the default is all of them.
+///
 /// Not logged: the timing log answers "is my hook getting slow", and a run of
 /// the whole test suite in it would swamp the percentiles that question is
 /// asked of.
-pub fn check(start: &Path, out: &mut impl Write) -> Result<Outcome> {
+pub fn check(start: &Path, selection: &Selection, out: &mut impl Write) -> Result<Outcome> {
     let started = Instant::now();
-    let Some(Prepared { root, config, venv, .. }) = prepare(start, Mode::Full)? else {
+    let Some(Prepared { root, config, venv, .. }) = prepare(start, Mode::Full, selection)? else {
         return Ok(Outcome::FindingsReported);
     };
 

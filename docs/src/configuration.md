@@ -144,6 +144,9 @@ are `ruff check` and `ty check`, and a table entry's `name` overrides that, so
 check phase only: skipping the formatter would leave the working tree in a
 state the next run reformats anyway.
 
+`madoqua check` also takes `--skip <name>` and `--only <name>`, which refuse a
+name no check has instead of ignoring it — see [`check`](commands/check.md).
+
 `fix` is not skippable, and a fixer madoqua cannot find blocks the commit
 rather than being reported as applied — no check reports a missing formatter.
 
