@@ -93,6 +93,10 @@ pub struct StepResult {
     pub output: String,
     /// Whether a failure of this step fails the run — the step's `blocking`.
     pub blocking: bool,
+    /// The step's `timeout_s`, so the verdict can say how much of it was used.
+    pub timeout: Option<Duration>,
+    /// The step's `slow_hint`, shown when it ran close to or past `timeout`.
+    pub slow_hint: Option<String>,
 }
 
 impl StepResult {
@@ -172,6 +176,8 @@ fn panicked(step: &Step, payload: &(dyn Any + Send)) -> StepResult {
         timed_out: false,
         output: format!("madoqua: the thread running `{}` panicked: {message}\n", step.name),
         blocking: step.blocking,
+        timeout: step.timeout,
+        slow_hint: step.slow_hint.clone(),
     }
 }
 
@@ -209,6 +215,8 @@ fn run_step(
         timed_out,
         output: truncate(&output, step.max_output_lines),
         blocking: step.blocking,
+        timeout: step.timeout,
+        slow_hint: step.slow_hint.clone(),
     }
 }
 
@@ -403,6 +411,7 @@ mod tests {
             argv: argv.iter().map(|a| (*a).to_owned()).collect(),
             pass_files: true,
             timeout: None,
+            slow_hint: None,
             max_output_lines: None,
             on: Vec::new(),
             when: crate::config::When::Always,
@@ -576,6 +585,22 @@ mod tests {
         assert_eq!(result.exit, EXIT_TIMED_OUT, "a kill is logged as -1");
         assert!(result.failed(), "a timeout blocks the commit");
         assert!(result.duration < Duration::from_secs(5), "it must not have waited for sleep(30)");
+    }
+
+    #[test]
+    fn a_result_carries_its_steps_budget_and_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut timed = step("timed", &["sh", "-c", "true"]);
+        timed.timeout = Some(Duration::from_secs(300));
+        timed.slow_hint = Some("pytest --durations=20".to_owned());
+
+        let result = run_step(dir.path(), &timed, &[], &env(), Phase::Check);
+        assert_eq!(result.timeout, Some(Duration::from_secs(300)), "the verdict needs the budget");
+        assert_eq!(
+            result.slow_hint.as_deref(),
+            Some("pytest --durations=20"),
+            "and the hint to show if the budget was nearly spent"
+        );
     }
 
     #[test]

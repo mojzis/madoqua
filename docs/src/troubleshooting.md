@@ -56,6 +56,11 @@ Sorted by p95 descending, so the first row is the one worth fixing. Give that
 step a `timeout_s` while you work on it, or drop it for a single commit with
 `MADOQUA_SKIP="<name>"`.
 
+A step with a `timeout_s` warns on stderr when it uses 75% of it, and prints
+its `slow_hint` — give it one that names the slow part, such as
+`pytest --durations=20 --durations-min=5`. See
+[Nearing a timeout](configuration.md#nearing-a-timeout-timeout_warn_pct-and-slow_hint).
+
 ## A failing check floods my terminal (or my agent's context)
 
 Cap it:

@@ -21,6 +21,7 @@ check = [
   { name = "ty", cmd = "ty check", pass_files = true, timeout_s = 120, max_output_lines = 200 },
 ]
 # log = "build/timings.jsonl"   # default: hook-timings.jsonl in the git dir
+# timeout_warn_pct = 75         # warn when a step uses this much of its timeout_s
 ```
 
 An entry is either a command line or a table:
@@ -31,7 +32,8 @@ An entry is either a command line or a table:
 | `name` | the leading non-flag words of `cmd` | What the verdict, the log and `MADOQUA_SKIP` call this step. |
 | `on` | `["*.py", "*.pyi"]` | Globs for the staged files that wake this step. A list replaces the default rather than adding to it. |
 | `pass_files` | `true` | Append the staged files `on` matched to the command. `false` for repo-wide tools. |
-| `timeout_s` | none | Kill the step after this long. A killed step fails the run, unless it is `blocking = false`, and is logged with `"exit": -1, "timed_out": true`. |
+| `timeout_s` | none | Kill the step after this long. A killed step fails the run, unless it is `blocking = false`, and is logged with `"exit": -1, "timed_out": true`. A step that finishes but uses most of it is warned about — see [Nearing a timeout](#nearing-a-timeout-timeout_warn_pct-and-slow_hint). |
+| `slow_hint` | none | Text shown when the step nears or hits its `timeout_s`: usually the command that shows where the time went. Shown, never run. |
 | `max_output_lines` | none | Keep this many lines of output and replace the rest with `... (N lines truncated)`. This is the knob for keeping a failure inside an agent's context window. |
 | `when` | `"always"` | Checks only. `"commit"` runs it only in the hook, `"full"` only in [`madoqua check`](commands/check.md). |
 | `full_cmd` | `cmd` | Checks only. What `madoqua check` runs instead of `cmd`, handed no file list. |
@@ -100,6 +102,36 @@ extend_check = [
     blocking = false },
 ]
 ```
+
+## Nearing a timeout: `timeout_warn_pct` and `slow_hint`
+
+A step that slowly creeps towards its `timeout_s` gives no sign until it
+times out on an unlucky run. So when a step with a `timeout_s` finishes having
+used `timeout_warn_pct` percent of it or more — 75 by default — madoqua says so
+on stderr, whether the step passed or failed:
+
+```
+madoqua: pytest took 244.0s of its 300s budget (81%)
+madoqua: to find the slow part: pytest --durations=20 --durations-min=5
+```
+
+The second line is the step's `slow_hint`, and it is also printed after the
+output of a step that timed out. It is text, never run; without one, the
+second line says where to set it. The warning never blocks and does not change
+the exit code.
+
+```toml
+[tool.madoqua]
+timeout_warn_pct = 80   # top-level, like `log`; 0 turns the warning off
+extend_check = [
+  { name = "pytest", cmd = "pytest -q", pass_files = false, when = "full",
+    timeout_s = 300, slow_hint = "pytest --durations=20 --durations-min=5" },
+]
+```
+
+`timeout_warn_pct` is a whole percentage from 0 to 100; anything larger is
+refused, since a step is killed at 100. The overlay can set it like any other
+scalar key.
 
 ## The personal overlay
 
