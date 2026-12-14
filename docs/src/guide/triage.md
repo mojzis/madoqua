@@ -34,6 +34,10 @@ advisory output.
 never blocks. Act on it if it is about what you just wrote - it is aimed at
 you - but it is not a blocker, and the commit is not waiting on it.
 
+**A budget warning** (`madoqua: pytest took 244.0s of its 300s budget`) never
+blocks either. The step is close to timing out: run the hint printed under it
+to find the slow part, rather than raising `timeout_s`.
+
 **Do not:**
 
 - Do not commit with `--no-verify`. That is not passing the hook, that is not

@@ -1,7 +1,6 @@
 # Tune madoqua
 
-Reference for what madoqua runs and what it reports. Everything here is
-repo-wide policy unless it is in the personal overlay.
+Reference for what madoqua runs and what it reports.
 
 **Layers.** Built-in defaults, `[tool.madoqua]` in `pyproject.toml`, the
 uncommitted overlay `hooks.local.toml` in the git directory (`<repo>/.git`, or
@@ -19,7 +18,8 @@ the clone's in a linked worktree), then `MADOQUA_SKIP`. Later layers win.
 | `name` | leading non-flag words of `cmd` | What the verdict, the log and `MADOQUA_SKIP` call this step. |
 | `on` | `["*.py", "*.pyi"]` | Globs for the staged files that wake this step. Replaces the default. |
 | `pass_files` | true | Append the files `on` matched. Set it false for tools that scope themselves. |
-| `timeout_s` | none | Kill the step after this many seconds. Killed is failed. |
+| `timeout_s` | none | Kill the step after this many seconds. Killed is failed. A step that finishes after `timeout_warn_pct` (top-level, default 75, 0 = off) percent of it gets a warning on stderr. |
+| `slow_hint` | none | Shown with that warning and after a timeout: how to find the slow part, e.g. `pytest --durations=20`. Never run. |
 | `max_output_lines` | none | Keep this many lines of a failure and truncate the rest. This is the knob for fitting a failure into an agent's context window. |
 | `when` | `always` | Checks only. `commit`: only in the hook; `full`: only in `madoqua check`. |
 | `full_cmd` | `cmd` | Checks only. What `madoqua check` runs instead, with no file list. |

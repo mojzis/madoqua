@@ -72,6 +72,10 @@ knows there is something to read:
 pre-commit ok (2 files, 0.4s, slowest: ty check 0.3s): ruff check, ty check passed; prose-lint passed with output (advisory)
 ```
 
+A step that finished but used most of its `timeout_s` gets a warning on
+stderr, with its `slow_hint` if it has one — see
+[Nearing a timeout](../configuration.md#nearing-a-timeout-timeout_warn_pct-and-slow_hint).
+
 Everything informational goes to stderr, so `madoqua run` stays pipeable.
 
 ## Configuration

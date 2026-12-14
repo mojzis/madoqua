@@ -85,7 +85,8 @@ pub fn run(start: &Path, out: &mut impl Write) -> Result<Outcome> {
     let total = started.elapsed();
     write_log(&root, &git_dir, &config, file_count, &steps, venv.auto_activated, total);
 
-    verdict(out, Mode::Commit, file_count, total, &steps, venv.auto_activated)
+    let run = Ran { mode: Mode::Commit, files: file_count, total, steps: &steps };
+    verdict(out, &run, venv.auto_activated, config.timeout_warn_pct)
 }
 
 /// Check the whole repository containing `start`: every check, as if every
@@ -112,7 +113,16 @@ pub fn check(start: &Path, selection: &Selection, out: &mut impl Write) -> Resul
     let file_count = covered(&files, &checks).len();
     let steps = runner::run_checks(&root, &checks, &venv.env);
 
-    verdict(out, Mode::Full, file_count, started.elapsed(), &steps, venv.auto_activated)
+    let run = Ran { mode: Mode::Full, files: file_count, total: started.elapsed(), steps: &steps };
+    verdict(out, &run, venv.auto_activated, config.timeout_warn_pct)
+}
+
+/// What a run did, as the verdict describes it.
+struct Ran<'a> {
+    mode: Mode,
+    files: usize,
+    total: Duration,
+    steps: &'a [StepResult],
 }
 
 /// Say how the run went: the one line on stdout when nothing blocks, the
@@ -121,24 +131,70 @@ pub fn check(start: &Path, selection: &Selection, out: &mut impl Write) -> Resul
 /// An advisory step is on stderr either way when it failed or printed
 /// anything — it is information, not the verdict — and is named in the one
 /// line, so a clean run cannot read as though there was nothing to see.
+///
+/// A step that finished but used `warn_pct` percent or more of its timeout
+/// is warned about on stderr too, pass or fail: it is the step that will time
+/// out next, and a warning now is cheaper than a timeout under pressure.
 fn verdict(
     out: &mut impl Write,
-    mode: Mode,
-    files: usize,
-    total: Duration,
-    steps: &[StepResult],
+    run: &Ran<'_>,
     venv_auto_activated: bool,
+    warn_pct: u8,
 ) -> Result<Outcome> {
+    let steps = run.steps;
     let reported: Vec<&StepResult> =
         steps.iter().filter(|step| blocks(step) || is_shown(step)).collect();
     eprint!("{}", failure_report(&reported));
+    eprint!("{}", budget_warnings(steps, warn_pct));
 
     if steps.iter().any(blocks) {
         return Ok(Outcome::FindingsReported);
     }
-    writeln!(out, "{}", success_line(mode, files, total, steps, venv_auto_activated))
+    writeln!(out, "{}", success_line(run.mode, run.files, run.total, steps, venv_auto_activated))
         .context("cannot write to stdout")?;
     Ok(Outcome::Clean)
+}
+
+/// Whether a step that ran to completion used at least `pct` percent of its
+/// timeout. A step with no timeout has no budget to near, a step that timed
+/// out is already reported as a failure, and `0` turns the warning off.
+fn near_budget(step: &StepResult, pct: u8) -> bool {
+    let Some(limit) = step.timeout else { return false };
+    pct > 0
+        && !step.timed_out
+        && !step.could_not_start()
+        && step.duration.as_millis() * 100 >= limit.as_millis() * u128::from(pct)
+}
+
+/// The stderr lines for every step that came close to its timeout, each with
+/// the step's `slow_hint` — or, without one, where to write it.
+fn budget_warnings(steps: &[StepResult], pct: u8) -> String {
+    let mut out = String::new();
+    for step in steps.iter().filter(|step| near_budget(step, pct)) {
+        let limit = step.timeout.unwrap_or_default();
+        let used = step.duration.as_millis() * 100 / limit.as_millis().max(1);
+        let _ = writeln!(
+            out,
+            "madoqua: {} took {} of its {}s budget ({used}%)",
+            step.name,
+            seconds(step.duration),
+            limit.as_secs()
+        );
+        out.push_str(&slow_hint_line(step));
+    }
+    out
+}
+
+/// What to do about a slow step: its `slow_hint`, or a pointer to the key
+/// that would have given one.
+fn slow_hint_line(step: &StepResult) -> String {
+    match &step.slow_hint {
+        Some(hint) => format!("madoqua: to find the slow part: {hint}\n"),
+        None => format!(
+            "madoqua: set `slow_hint` on `{}` to say here how to find the slow part\n",
+            step.name
+        ),
+    }
 }
 
 /// The steps that have something to run on, each with its share of `files`
@@ -311,6 +367,9 @@ fn failure_report(failures: &[&StepResult]) -> String {
         if !step.output.is_empty() && !step.output.ends_with('\n') {
             out.push('\n');
         }
+        if step.timed_out {
+            out.push_str(&slow_hint_line(step));
+        }
     }
     out
 }
@@ -333,7 +392,83 @@ mod tests {
             timed_out: false,
             output: output.to_owned(),
             blocking: true,
+            timeout: None,
+            slow_hint: None,
         }
+    }
+
+    /// A step that took `ms` of a `budget_ms` timeout and passed.
+    fn budgeted(name: &str, ms: u64, budget_ms: u64, hint: Option<&str>) -> StepResult {
+        StepResult {
+            timeout: Some(Duration::from_millis(budget_ms)),
+            slow_hint: hint.map(ToOwned::to_owned),
+            ..step(name, Phase::Check, ms, 0, "")
+        }
+    }
+
+    #[test]
+    fn a_step_past_the_threshold_of_its_timeout_is_warned_about_with_its_hint() {
+        let slow = budgeted("pytest", 244_000, 300_000, Some("pytest --durations=20"));
+        assert_eq!(
+            budget_warnings(&[slow], 75),
+            "madoqua: pytest took 244.0s of its 300s budget (81%)\n\
+             madoqua: to find the slow part: pytest --durations=20\n",
+            "the reader gets the size of the problem and the next command to run"
+        );
+    }
+
+    #[test]
+    fn a_slow_step_without_a_hint_points_at_the_key_that_would_give_one() {
+        let slow = budgeted("pytest", 290_000, 300_000, None);
+        let warning = budget_warnings(&[slow], 75);
+        assert!(warning.starts_with("madoqua: pytest took 290.0s of its 300s budget (96%)\n"));
+        assert!(warning.contains("set `slow_hint` on `pytest`"), "got: {warning}");
+    }
+
+    #[test]
+    fn the_threshold_is_inclusive_and_a_step_under_it_is_not_warned_about() {
+        assert!(near_budget(&budgeted("a", 75, 100, None), 75), "exactly at the threshold warns");
+        assert!(!near_budget(&budgeted("a", 74, 100, None), 75), "just under it does not");
+        assert!(near_budget(&budgeted("a", 51, 100, None), 50), "the threshold is configurable");
+    }
+
+    #[test]
+    fn no_budget_warning_without_a_timeout_when_turned_off_or_once_timed_out() {
+        let untimed = step("ty check", Phase::Check, 3_600_000, 0, "");
+        assert!(!near_budget(&untimed, 75), "a step with no timeout has no budget to near");
+        assert!(!near_budget(&budgeted("a", 99, 100, None), 0), "0 turns the warning off");
+        let killed = StepResult { timed_out: true, exit: -1, ..budgeted("a", 100, 100, None) };
+        assert!(!near_budget(&killed, 75), "a timeout is reported as a failure, not a warning");
+        assert_eq!(budget_warnings(&[untimed, killed], 75), "", "and so nothing is printed");
+    }
+
+    #[test]
+    fn a_slow_step_that_failed_is_still_warned_about() {
+        let failed = StepResult { exit: 1, ..budgeted("pytest", 90, 100, None) };
+        assert!(near_budget(&failed, 75), "it will time out next, whatever it found this time");
+    }
+
+    #[test]
+    fn a_timed_out_step_ends_its_report_with_its_hint() {
+        let killed = StepResult {
+            timed_out: true,
+            exit: -1,
+            ..budgeted("pytest", 300_000, 300_000, Some("pytest --durations=20"))
+        };
+        let killed =
+            StepResult { output: "madoqua: `pytest` was killed after 300s\n".to_owned(), ..killed };
+        assert_eq!(
+            failure_report(&[&killed]),
+            "== pytest failed ==\nmadoqua: `pytest` was killed after 300s\n\
+             madoqua: to find the slow part: pytest --durations=20\n"
+        );
+    }
+
+    #[test]
+    fn a_failure_that_is_not_a_timeout_gets_no_hint() {
+        let failed =
+            StepResult { exit: 1, ..budgeted("pytest", 1, 300_000, Some("pytest --durations=20")) };
+        assert_eq!(failure_report(&[&failed]), "== pytest failed ==\n");
     }
 
     fn advisory(name: &str, exit: i32, output: &str) -> StepResult {

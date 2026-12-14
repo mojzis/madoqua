@@ -91,6 +91,9 @@ pub struct Step {
     pub pass_files: bool,
     /// Kill the step after this long. `None` means wait forever.
     pub timeout: Option<Duration>,
+    /// What to tell the reader when the step nears or outlives its timeout:
+    /// usually the command that shows where the time went. Shown, never run.
+    pub slow_hint: Option<String>,
     /// Keep at most this many lines of captured output. `None` means all of it.
     pub max_output_lines: Option<usize>,
     /// The staged files that wake this step. Never empty.
@@ -139,6 +142,9 @@ pub struct Config {
     pub check: Vec<Step>,
     /// Where to append the timing log. `None` means the built-in default path.
     pub log: Option<String>,
+    /// Warn when a step that has a timeout uses at least this percentage of
+    /// it. `0` turns the warning off.
+    pub timeout_warn_pct: u8,
 }
 
 /// Which checks one `madoqua check` was asked for on its command line, by
@@ -157,6 +163,11 @@ const DEFAULT_FIX: [(&str, &str); 2] =
 const DEFAULT_CHECK: [(&str, &str); 2] =
     [("ruff check", "ruff check --quiet --"), ("ty check", "ty check --")];
 
+/// The share of a step's `timeout_s` past which a run that still finished
+/// is worth a warning: late enough not to cry wolf over normal variation,
+/// early enough to act on before the step starts timing out.
+pub const DEFAULT_TIMEOUT_WARN_PCT: u8 = 75;
+
 /// What a step runs on when it does not say: the bash hook's pathspec.
 const DEFAULT_ON: [&str; 2] = ["*.py", "*.pyi"];
 
@@ -170,7 +181,12 @@ fn default_on() -> Vec<Pattern> {
 impl Default for Config {
     /// The zero-config behaviour: the bash hook's registry.
     fn default() -> Self {
-        Self { fix: builtin(&DEFAULT_FIX), check: builtin(&DEFAULT_CHECK), log: None }
+        Self {
+            fix: builtin(&DEFAULT_FIX),
+            check: builtin(&DEFAULT_CHECK),
+            log: None,
+            timeout_warn_pct: DEFAULT_TIMEOUT_WARN_PCT,
+        }
     }
 }
 
@@ -184,6 +200,7 @@ fn builtin(table: &[(&str, &str)]) -> Vec<Step> {
             argv: split_command(cmd).unwrap_or_else(|_| vec![(*cmd).to_owned()]),
             pass_files: true,
             timeout: None,
+            slow_hint: None,
             max_output_lines: None,
             on: default_on(),
             when: When::Always,
@@ -236,6 +253,7 @@ impl Config {
             fix: if mode == Mode::Full { Vec::new() } else { steps(&self.fix) },
             check: steps(&self.check),
             log: self.log.clone(),
+            timeout_warn_pct: self.timeout_warn_pct,
         }
     }
 
@@ -268,6 +286,7 @@ impl Config {
             fix: self.fix.clone(),
             check: self.check.iter().filter(kept).cloned().collect(),
             log: self.log.clone(),
+            timeout_warn_pct: self.timeout_warn_pct,
         })
     }
 
@@ -296,8 +315,21 @@ impl Config {
         if let Some(log) = layer.log {
             self.log = Some(log);
         }
+        if let Some(pct) = layer.timeout_warn_pct {
+            self.timeout_warn_pct = parse_warn_pct(pct)?;
+        }
         Ok(())
     }
+}
+
+/// `timeout_warn_pct` as written. Anything over 100 could never fire — a step
+/// is killed at 100% — so it is refused rather than read as "off".
+fn parse_warn_pct(pct: u64) -> Result<u8> {
+    u8::try_from(pct).ok().filter(|pct| *pct <= 100).ok_or_else(|| {
+        anyhow!(
+            "`timeout_warn_pct = {pct}` is not a percentage from 0 to 100; 0 turns the warning off"
+        )
+    })
 }
 
 /// The overlay's name inside the git directory.
@@ -327,6 +359,7 @@ struct Layer {
     extend_fix: Option<Vec<StepSpec>>,
     extend_check: Option<Vec<StepSpec>>,
     log: Option<String>,
+    timeout_warn_pct: Option<u64>,
 }
 
 /// A step as written in TOML: either a bare command line or a table.
@@ -345,6 +378,7 @@ struct StepTable {
     cmd: String,
     pass_files: Option<bool>,
     timeout_s: Option<u64>,
+    slow_hint: Option<String>,
     max_output_lines: Option<usize>,
     on: Option<Vec<String>>,
     when: Option<String>,
@@ -431,6 +465,7 @@ fn parse_step(spec: &StepSpec, phase: Phase) -> Result<Step> {
         argv,
         pass_files: table.and_then(|t| t.pass_files).unwrap_or(true),
         timeout: table.and_then(|t| t.timeout_s).map(Duration::from_secs),
+        slow_hint: table.and_then(|t| t.slow_hint.clone()),
         max_output_lines: table.and_then(|t| t.max_output_lines),
         on: match table.and_then(|t| t.on.as_deref()) {
             None => default_on(),
@@ -658,6 +693,8 @@ pub(crate) mod keys {
                 "name",
                 "pass_files",
                 "timeout_s",
+                "slow_hint",
+                "timeout_warn_pct",
                 "max_output_lines",
                 "on",
                 "when",
@@ -729,6 +766,7 @@ mod tests {
                 cmd: "ty check".to_owned(),
                 pass_files: Some(false),
                 timeout_s: Some(120),
+                slow_hint: Some("ty check --verbose".to_owned()),
                 max_output_lines: Some(200),
                 on: None,
                 when: None,
@@ -741,6 +779,7 @@ mod tests {
         assert_eq!(step.name, "ty", "an explicit name wins over the derived one");
         assert!(!step.pass_files, "a repo-wide tool gets no file list");
         assert_eq!(step.timeout, Some(Duration::from_secs(120)));
+        assert_eq!(step.slow_hint.as_deref(), Some("ty check --verbose"));
         assert_eq!(step.max_output_lines, Some(200));
     }
 
@@ -1226,5 +1265,43 @@ mod tests {
             "an unnameable step still needs something for MADOQUA_SKIP and the verdict to say"
         );
         assert_eq!(derive_name(&[]), "", "and an empty argv cannot name anything");
+    }
+
+    #[test]
+    fn a_step_has_no_slow_hint_unless_it_says_so() {
+        let step = step_from(r#"{ cmd = "pytest -q", timeout_s = 300 }"#).unwrap();
+        assert_eq!(step.slow_hint, None, "a hint nobody wrote is not invented");
+    }
+
+    #[test]
+    fn the_timeout_warning_defaults_to_three_quarters_and_the_later_layer_wins() {
+        let mut config = Config::default();
+        assert_eq!(config.timeout_warn_pct, 75, "the built-in threshold");
+        config.apply(layer("timeout_warn_pct = 90\n")).unwrap();
+        assert_eq!(config.timeout_warn_pct, 90, "a layer that sets it wins");
+        config.apply(layer("log = \"x.jsonl\"\n")).unwrap();
+        assert_eq!(config.timeout_warn_pct, 90, "a layer silent about it leaves it alone");
+        config.apply(layer("timeout_warn_pct = 0\n")).unwrap();
+        assert_eq!(config.timeout_warn_pct, 0, "0 is accepted: it turns the warning off");
+    }
+
+    #[test]
+    fn a_timeout_warning_over_a_hundred_percent_is_refused() {
+        for bad in ["101", "1000"] {
+            let err =
+                Config::default().apply(layer(&format!("timeout_warn_pct = {bad}\n"))).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("0 to 100"),
+                "a threshold past the kill can never fire, got: {err:#}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_timeout_warning_survives_narrowing_the_run() {
+        let mut config = Config::default();
+        config.apply(layer("timeout_warn_pct = 50\n")).unwrap();
+        let narrowed = config.for_mode(Mode::Full).selecting(&Selection::default()).unwrap();
+        assert_eq!(narrowed.timeout_warn_pct, 50);
     }
 }

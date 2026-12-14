@@ -387,3 +387,61 @@ fn a_bad_selection_is_reported_before_the_venv_guard() {
     let assert = repo.madoqua().args(["check", "--skip", "nope"]).assert().code(2);
     assert!(common::stderr(&assert).contains("`nope`"), "got: {}", common::stderr(&assert));
 }
+
+/// A config whose `pytest` sleeps 0.4s of a 1s timeout: well past a 30%
+/// threshold, and far enough from the kill that a slow CI runner cannot
+/// turn it into a timeout.
+fn slow_pytest(warn_pct: u8) -> String {
+    format!(
+        "[tool.madoqua]\nfix = []\ntimeout_warn_pct = {warn_pct}\n\
+         check = [{{ name = \"pytest\", cmd = \"slowtests\", pass_files = false, \
+         timeout_s = 1, slow_hint = \"pytest --durations=20\" }}]\n"
+    )
+}
+
+#[test]
+fn a_check_that_nears_its_timeout_passes_with_a_warning_and_its_hint() {
+    let repo = wired();
+    repo.tool("slowtests", "sleep 0.4");
+    repo.write("pyproject.toml", &slow_pytest(30));
+
+    let assert = repo.madoqua().arg("check").assert().success();
+    let line = common::only_line(&assert.get_output().stdout);
+    assert!(line.ends_with(": pytest passed"), "a warning is not a failure, got: {line}");
+    let stderr = common::stderr(&assert);
+    assert!(
+        stderr.starts_with("madoqua: pytest took 0.") && stderr.contains(" of its 1s budget ("),
+        "got: {stderr}"
+    );
+    assert!(stderr.ends_with("madoqua: to find the slow part: pytest --durations=20\n"));
+}
+
+#[test]
+fn a_timeout_warning_can_be_turned_off() {
+    let repo = wired();
+    repo.tool("slowtests", "sleep 0.4");
+    repo.write("pyproject.toml", &slow_pytest(0));
+
+    let assert = repo.madoqua().arg("check").assert().success();
+    assert_eq!(common::stderr(&assert), "", "0 means no warning at all");
+}
+
+#[test]
+fn a_check_that_times_out_names_its_hint_after_its_output() {
+    let repo = wired();
+    repo.tool("hangs", "echo started; sleep 30");
+    repo.write(
+        "pyproject.toml",
+        "[tool.madoqua]\nfix = []\ncheck = [{ name = \"pytest\", cmd = \"hangs\", \
+         pass_files = false, timeout_s = 1, slow_hint = \"pytest --durations=20\" }]\n",
+    );
+
+    let assert = repo.madoqua().arg("check").assert().code(1);
+    let stderr = common::stderr(&assert);
+    assert!(stderr.starts_with("== pytest failed ==\n"), "got: {stderr}");
+    assert!(stderr.contains("was killed after 1s"), "got: {stderr}");
+    assert!(
+        stderr.ends_with("madoqua: to find the slow part: pytest --durations=20\n"),
+        "the hint is the last thing read, and a timeout is not also warned about: {stderr}"
+    );
+}

@@ -124,6 +124,11 @@ A failed advisory check prints to stderr on a clean run too, and so does an
 advisory check that passed but printed something, under `== name (advisory) ==`
 and named in the verdict as `name passed with output (advisory)`.
 
+A check that finished but used most of its `timeout_s` gets a warning on
+stderr, with its `slow_hint` if it has one — see
+[Nearing a timeout](../configuration.md#nearing-a-timeout-timeout_warn_pct-and-slow_hint).
+It never changes the exit code.
+
 ## Exit codes
 
 | Code | When |
